@@ -258,6 +258,22 @@ static void parse_arguments(int argc, char **argv)
     }
 }
 
+// Startup lines with a timestamp, so the launchd logs (which append across restarts) say which start a line belongs to
+// and what happened: the version, macOS, the binary that needs Accessibility, and that each check passed.
+static void startup_log(FILE *stream, const char *format, ...)
+{
+    char stamp[32];
+    time_t now = time(NULL);
+    strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", localtime(&now));
+    fprintf(stream, "%s yabai[%d]: ", stamp, getpid());
+
+    va_list args;
+    va_start(args, format);
+    vfprintf(stream, format, args);
+    va_end(args);
+    fflush(stream);
+}
+
 #ifndef TESTS
 int main(int argc, char **argv)
 {
@@ -269,9 +285,19 @@ int main(int argc, char **argv)
         require("yabai: running as root is not allowed! abort..\n");
     }
 
+    NSOperatingSystemVersion os = [[NSProcessInfo processInfo] operatingSystemVersion];
+    char exe[4096] = "unknown";
+    uint32_t exe_size = sizeof(exe);
+    _NSGetExecutablePath(exe, &exe_size);
+    startup_log(stdout, "starting v%d.%d.%d on macOS %ld.%ld.%ld, binary %s\n",
+                MAJOR, MINOR, PATCH, (long) os.majorVersion, (long) os.minorVersion, (long) os.patchVersion, exe);
+
     if (!ax_privilege()) {
+        startup_log(stderr, "accessibility denied for %s: in System Settings > Privacy & Security > Accessibility, "
+                            "remove the old yabai entry and add this binary\n", exe);
         require("yabai: could not access accessibility features! abort..\n");
     }
+    startup_log(stdout, "accessibility succeeded\n");
 
     if (!(SLSGetSpaceManagementMode(SLSMainConnectionID()) == 1)) {
         require("yabai: 'display has separate spaces' is disabled! abort..\n");
@@ -353,6 +379,7 @@ int main(int argc, char **argv)
     }
 
     exec_config_file(g_config_file, sizeof(g_config_file));
+    startup_log(stdout, "started: config %s, socket %s\n", g_config_file, g_socket_file);
 
     [NSApp run];
 
