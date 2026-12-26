@@ -35,6 +35,7 @@ struct event_loop g_event_loop;
 void *g_workspace_context;
 
 enum mission_control_mode g_mission_control_mode;
+uint64_t g_mission_control_sid;
 double g_cv_host_clock_frequency;
 int g_layer_normal_window_level;
 int g_layer_below_window_level;
@@ -257,6 +258,22 @@ static void parse_arguments(int argc, char **argv)
     }
 }
 
+// Startup lines with a timestamp, so the launchd logs (which append across restarts) say which start a line belongs to
+// and what happened: the version, macOS, the binary that needs Accessibility, and that each check passed.
+static void startup_log(FILE *stream, const char *format, ...)
+{
+    char stamp[32];
+    time_t now = time(NULL);
+    strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", localtime(&now));
+    fprintf(stream, "%s yabai[%d]: ", stamp, getpid());
+
+    va_list args;
+    va_start(args, format);
+    vfprintf(stream, format, args);
+    va_end(args);
+    fflush(stream);
+}
+
 #ifndef TESTS
 int main(int argc, char **argv)
 {
@@ -268,9 +285,19 @@ int main(int argc, char **argv)
         require("yabai: running as root is not allowed! abort..\n");
     }
 
+    NSOperatingSystemVersion os = [[NSProcessInfo processInfo] operatingSystemVersion];
+    char exe[4096] = "unknown";
+    uint32_t exe_size = sizeof(exe);
+    _NSGetExecutablePath(exe, &exe_size);
+    startup_log(stdout, "starting v%d.%d.%d on macOS %ld.%ld.%ld, binary %s\n",
+                MAJOR, MINOR, PATCH, (long) os.majorVersion, (long) os.minorVersion, (long) os.patchVersion, exe);
+
     if (!ax_privilege()) {
+        startup_log(stderr, "accessibility denied for %s: in System Settings > Privacy & Security > Accessibility, "
+                            "remove the old yabai entry and add this binary\n", exe);
         require("yabai: could not access accessibility features! abort..\n");
     }
+    startup_log(stdout, "accessibility succeeded\n");
 
     if (!(SLSGetSpaceManagementMode(SLSMainConnectionID()) == 1)) {
         require("yabai: 'display has separate spaces' is disabled! abort..\n");
@@ -312,13 +339,15 @@ int main(int argc, char **argv)
         workspace_is_macos_ventura() ||
         workspace_is_macos_sonoma() ||
         workspace_is_macos_sequoia() ||
-        workspace_is_macos_tahoe()) {
+        workspace_is_macos_tahoe() ||
+        workspace_is_macos_goldengate()) {
         mission_control_observe();
 
         if (workspace_is_macos_ventura() ||
             workspace_is_macos_sonoma() ||
             workspace_is_macos_sequoia() ||
-            workspace_is_macos_tahoe()) {
+            workspace_is_macos_tahoe() ||
+            workspace_is_macos_goldengate()) {
             SLSRegisterConnectionNotifyProc(g_connection, connection_handler, 1327, NULL);
             SLSRegisterConnectionNotifyProc(g_connection, connection_handler, 1328, NULL);
         }
@@ -329,7 +358,7 @@ int main(int argc, char **argv)
     SLSRegisterConnectionNotifyProc(g_connection, connection_handler, 808, NULL);
     SLSRegisterConnectionNotifyProc(g_connection, connection_handler, 1202, NULL);
 
-    if (workspace_is_macos_sequoia() || workspace_is_macos_tahoe()) {
+    if (workspace_is_macos_sequoia() || workspace_is_macos_tahoe() || workspace_is_macos_goldengate()) {
         SLSRegisterConnectionNotifyProc(g_connection, connection_handler, 804, NULL);
 
         // NOTE: Only delivered for windows subscribed to, which is every window from Sequoia on.
@@ -341,7 +370,7 @@ int main(int argc, char **argv)
     space_manager_begin(&g_space_manager);
     window_manager_begin(&g_space_manager, &g_window_manager);
 
-    if (workspace_is_macos_sequoia() || workspace_is_macos_tahoe()) {
+    if (workspace_is_macos_sequoia() || workspace_is_macos_tahoe() || workspace_is_macos_goldengate()) {
         update_window_notifications();
     }
 
@@ -350,6 +379,7 @@ int main(int argc, char **argv)
     }
 
     exec_config_file(g_config_file, sizeof(g_config_file));
+    startup_log(stdout, "started: config %s, socket %s\n", g_config_file, g_socket_file);
 
     [NSApp run];
 
